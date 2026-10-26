@@ -6,11 +6,12 @@ MetaTana's own code is proprietary. It is not in this repository and is not cove
 
 ## Where the source is
 
-Each MetaTana release that ships these components has a matching GitHub release in this repository. The large source archives are attached to that release as downloads. Each archive has a `.sha256` file next to it.
+Each MetaTana release that ships these components has a matching GitHub release in this repository. A release that ships exactly the same components and versions as an earlier one points at that earlier source release. The large source archives are attached to that release as downloads. Each archive has a `.sha256` file next to it.
 
 | MetaTana release | Source release |
 |---|---|
 | 2.0.0 | [metatana-2.0.0](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0) |
+| 2.1.0 | [metatana-2.0.0](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0) (2.1.0 ships the same components and versions as 2.0.0) |
 
 The `metatana-2.0.0/` folder in this repository holds the small reference files for that release: the list of every library in the FFmpeg builds, the libvips library versions, Electron's FFmpeg patch and build settings, and `SHA256SUMS` for the release archives.
 
