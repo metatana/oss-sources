@@ -12,6 +12,7 @@ Each MetaTana release that ships these components has a matching GitHub release 
 |---|---|
 | 2.0.0 | [metatana-2.0.0](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0) |
 | 2.1.0 | [metatana-2.0.0](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0) (2.1.0 ships the same components and versions as 2.0.0) |
+| 3.0.0 | [metatana-3.0.0](https://github.com/metatana/oss-sources/releases/tag/metatana-3.0.0) (slim static FFmpeg/FFprobe `n8.1.2-34-g9b6c8969e0` without DVD libraries or unused heavy encoders; pure Rust GPUI desktop and Docker images) |
 
 The `metatana-2.0.0/` folder in this repository holds the small reference files for that release: the list of every library in the FFmpeg builds, the libvips library versions, Electron's FFmpeg patch and build settings, and `SHA256SUMS` for the release archives.
 
