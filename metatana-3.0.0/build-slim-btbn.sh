@@ -2,10 +2,10 @@
 # MetaTana 3.0.0 slim static FFmpeg and FFprobe builder (inside pinned BtbN image).
 #
 # Runs inside the exact pinned BtbN prebuilt dependency image:
-#   win64:      ghcr.io/btbn/ffmpeg-builds/win64-gpl-8.1@sha256:79ffe8aa0a517bb5a4fbeb718c798b88033b1d853e82b0e936ee4edd95a0f2be
-#   winarm64:   ghcr.io/btbn/ffmpeg-builds/winarm64-gpl-8.1@sha256:d971707f2d695ab57314bd5107da8eeb4206ffdbc51a6a82a8fa55751ff1ed8d
-#   linux64:    ghcr.io/btbn/ffmpeg-builds/linux64-gpl-8.1@sha256:1a82e5045a79cd997d54f6753c432068fec38f10255e7c4a6e938f268b4ae722
-#   linuxarm64: ghcr.io/btbn/ffmpeg-builds/linuxarm64-gpl-8.1@sha256:44154241edbd83dba37e6f152de72277d34382bfe0b76863c0801a6ed9a38771
+#   win64:      ghcr.io/btbn/ffmpeg-builds/win64-gpl-8.1@sha256:58f8cf8ff5e054d5045e5e176f0165e9d8a90b6175dc27a130c60886f4764f61
+#   winarm64:   ghcr.io/btbn/ffmpeg-builds/winarm64-gpl-8.1@sha256:4ed6397bbaa3f0166c67a2fff9b3d111a259c9cf6e936bf7f1a8d365bdcd9326
+#   linux64:    ghcr.io/btbn/ffmpeg-builds/linux64-gpl-8.1@sha256:d41f2b9d5213776e1b97765ea02189a4b9c3642b1ad65653d45dc47f40b30cf5
+#   linuxarm64: ghcr.io/btbn/ffmpeg-builds/linuxarm64-gpl-8.1@sha256:9da223f815ed7c5892f2e99fc55e096494c1a4c062f7a1c8427f80d12e7b9537
 #
 # Uses the exact same FFmpeg revision (n8.1.2-34-g9b6c8969e0, commit 9b6c8969e05b4f0b29f0f85cd501be6b3e582e6b)
 # and a strict subset of the libraries already built in those images (omitting heavy unused encoders/shaders
@@ -142,8 +142,13 @@ grep -q '^!CONFIG_LIBDVDNAV=yes$' ffbuild/config.mak
 grep -q '^!CONFIG_DVDVIDEO_DEMUXER=yes$' ffbuild/config.mak
 grep -q '^#define CONFIG_DVDVIDEO_DEMUXER 0$' config_components.h
 
-# Record exact configure line from config.h
+# Record exact configure line and pkg-config library versions
 sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' config.h > /ffbuild/configure-line.txt
+for pkg in x264 dav1d libbluray libass freetype2 fribidi harfbuzz fontconfig opus vorbis libwebp soxr zimg libxml-2.0 zlib liblzma openssl libdrm libva; do
+  if pkg-config --exists "$pkg" 2>/dev/null; then
+    printf '%s=%s\n' "$pkg" "$(pkg-config --modversion "$pkg")"
+  fi
+done | sort > /ffbuild/pkg-config-versions.txt
 
 make -j"$(nproc)"
 make install

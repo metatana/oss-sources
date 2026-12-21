@@ -19,6 +19,7 @@ env:
   FFMPEG_COMMIT: 9b6c8969e05b4f0b29f0f85cd501be6b3e582e6b
   FFMPEG_TARBALL: ffmpeg-n8.1.2-34-g9b6c8969e0-source.tar.gz
   FFMPEG_TARBALL_SHA256: 7e779215eae16ad7e93ddad59bd82822bd3d34e4dc61f9996f9481b2c0605bc3
+  BTBN_COMMIT: ffcad35d070bd4931eca7d11357d5bf17a106f5a
   GPLV3_LICENSE_SHA256: 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
 
 jobs:
@@ -34,22 +35,22 @@ jobs:
             ext: zip
             exe_ext: ".exe"
             extra_version: "20261017"
-            image: "ghcr.io/btbn/ffmpeg-builds/win64-gpl-8.1@sha256:79ffe8aa0a517bb5a4fbeb718c798b88033b1d853e82b0e936ee4edd95a0f2be"
+            image: "ghcr.io/btbn/ffmpeg-builds/win64-gpl-8.1@sha256:58f8cf8ff5e054d5045e5e176f0165e9d8a90b6175dc27a130c60886f4764f61"
           - target: winarm64
             ext: zip
             exe_ext: ".exe"
             extra_version: "20261017"
-            image: "ghcr.io/btbn/ffmpeg-builds/winarm64-gpl-8.1@sha256:d971707f2d695ab57314bd5107da8eeb4206ffdbc51a6a82a8fa55751ff1ed8d"
+            image: "ghcr.io/btbn/ffmpeg-builds/winarm64-gpl-8.1@sha256:4ed6397bbaa3f0166c67a2fff9b3d111a259c9cf6e936bf7f1a8d365bdcd9326"
           - target: linux64
             ext: tar.xz
             exe_ext: ""
             extra_version: "20261018"
-            image: "ghcr.io/btbn/ffmpeg-builds/linux64-gpl-8.1@sha256:1a82e5045a79cd997d54f6753c432068fec38f10255e7c4a6e938f268b4ae722"
+            image: "ghcr.io/btbn/ffmpeg-builds/linux64-gpl-8.1@sha256:d41f2b9d5213776e1b97765ea02189a4b9c3642b1ad65653d45dc47f40b30cf5"
           - target: linuxarm64
             ext: tar.xz
             exe_ext: ""
             extra_version: "20261018"
-            image: "ghcr.io/btbn/ffmpeg-builds/linuxarm64-gpl-8.1@sha256:44154241edbd83dba37e6f152de72277d34382bfe0b76863c0801a6ed9a38771"
+            image: "ghcr.io/btbn/ffmpeg-builds/linuxarm64-gpl-8.1@sha256:9da223f815ed7c5892f2e99fc55e096494c1a4c062f7a1c8427f80d12e7b9537"
     steps:
       - uses: actions/checkout@v7
 
@@ -173,7 +174,6 @@ jobs:
 
           Corresponding source (FFmpeg, every library, build scripts) and written offer:
           https://github.com/metatana/oss-sources/releases/tag/${RELEASE_TAG}
-          (BtbN dependency library source archives: https://github.com/metatana/oss-sources/releases/tag/${SOURCE_RELEASE_TAG})
           EOF
             sed -i 's/^          //' "work/pkg/${root_name}/SOURCE.txt"
             tar --owner=0 --group=0 --numeric-owner -cJf "work/out/${archive}" -C work/pkg "${root_name}"
@@ -198,6 +198,8 @@ jobs:
             echo "file ffprobe: $(file "$fpbin")"
             echo "dvd-config:"
             cat work/ffbuild/dvd-config.txt
+            echo "pkg-config-versions:"
+            cat work/ffbuild/pkg-config-versions.txt
             echo "configure-line:"
             cat work/ffbuild/configure-line.txt
           } > "work/out/proof-${target}.txt"
@@ -413,9 +415,132 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  collect-btbn-sources:
+    name: Archive Corresponding Sources for Linked BtbN Libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Clone BtbN FFmpeg-Builds at pinned commit and mirror linked library sources
+        run: |
+          set -euo pipefail
+          mkdir -p work/out work/libsrc
+          git clone --filter=blob:none https://github.com/BtbN/FFmpeg-Builds.git work/btbn
+          git -C work/btbn checkout --detach "${BTBN_COMMIT}"
+          git -C work/btbn archive --format=tar.gz --prefix="FFmpeg-Builds-${BTBN_COMMIT}/" -o "${PWD}/work/out/FFmpeg-Builds-${BTBN_COMMIT}.tar.gz" HEAD
+
+          python3 - <<'PY'
+          import os, re, shutil, subprocess
+          from pathlib import Path
+
+          btbn = Path("work/btbn")
+          out_root = Path("work/libsrc")
+          scripts = [
+              "scripts.d/10-mingw-std-threads.sh",
+              "scripts.d/10-mingw.sh",
+              "scripts.d/20-libiconv.sh",
+              "scripts.d/20-zlib.sh",
+              "scripts.d/25-fribidi.sh",
+              "scripts.d/25-libogg.sh",
+              "scripts.d/25-libpng.sh",
+              "scripts.d/25-libxml2.sh",
+              "scripts.d/25-openssl.sh",
+              "scripts.d/25-xz.sh",
+              "scripts.d/45-brotli.sh",
+              "scripts.d/45-fonts/25-freetype.sh",
+              "scripts.d/45-fonts/35-fontconfig.sh",
+              "scripts.d/45-fonts/45-harfbuzz.sh",
+              "scripts.d/45-fonts/50-freetype.sh",
+              "scripts.d/45-libudfread.sh",
+              "scripts.d/45-libunibreak.sh",
+              "scripts.d/45-libvorbis.sh",
+              "scripts.d/45-zstd.sh",
+              "scripts.d/50-amf.sh",
+              "scripts.d/50-dav1d.sh",
+              "scripts.d/50-ffnvcodec.sh",
+              "scripts.d/50-libass.sh",
+              "scripts.d/50-libbluray.sh",
+              "scripts.d/50-libmp3lame.sh",
+              "scripts.d/50-libopus.sh",
+              "scripts.d/50-libwebp.sh",
+              "scripts.d/50-soxr.sh",
+              "scripts.d/50-vaapi/30-libpciaccess.sh",
+              "scripts.d/50-vaapi/40-libdrm.sh",
+              "scripts.d/50-vaapi/50-libva.sh",
+              "scripts.d/50-x264.sh",
+              "scripts.d/50-zimg.sh",
+          ]
+          seen = set()
+          rows = []
+          for rel in scripts:
+              p = btbn / rel
+              if not p.is_file():
+                  continue
+              text = p.read_text(encoding="utf-8", errors="replace")
+              repos = dict(re.findall(r'^SCRIPT_REPO(\d*)="([^"]+)"', text, re.M))
+              commits = dict(re.findall(r'^SCRIPT_COMMIT(\d*)="([^"]+)"', text, re.M))
+              slug = rel.removeprefix("scripts.d/").removesuffix(".sh").replace("/", "__")
+              for suffix, repo in sorted(repos.items()):
+                  commit = commits.get(suffix, "")
+                  if not repo or not commit:
+                      continue
+                  key = (repo, commit)
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  folder = f"{slug}/src{suffix or '1'}"
+                  dest = out_root / folder
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  print(f"Fetching {folder}: {repo} @ {commit}", flush=True)
+                  subprocess.run(["git", "init", "-q", str(dest)], check=True)
+                  subprocess.run(["git", "-C", str(dest), "remote", "add", "origin", repo], check=True)
+                  res = subprocess.run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", commit])
+                  if res.returncode != 0:
+                      shutil.rmtree(dest, ignore_errors=True)
+                      subprocess.run(["git", "clone", "--filter=blob:none", repo, str(dest)], check=True)
+                      subprocess.run(["git", "-C", str(dest), "checkout", "-q", "--detach", commit], check=True)
+                  else:
+                      subprocess.run(["git", "-C", str(dest), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+                  shutil.rmtree(dest / ".git", ignore_errors=True)
+                  rows.append((rel, repo, commit, folder))
+              for idx_u, url in enumerate(re.findall(r'^SCRIPT_URL\d*="([^"]+)"', text, re.M), 1):
+                  if not url or "$" in url:
+                      continue
+                  key = (url, "url")
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  folder = f"{slug}/url{idx_u}"
+                  dest = out_root / folder
+                  dest.mkdir(parents=True, exist_ok=True)
+                  fname = url.rsplit("/", 1)[-1]
+                  print(f"Downloading {folder}: {url}", flush=True)
+                  subprocess.run(["curl", "-fsSL", url, "-o", str(dest / fname)], check=True)
+                  rows.append((rel, url, "tarball", f"{folder}/{fname}"))
+          md = ["# Corresponding library sources for MetaTana 3.0.0 slim FFmpeg builds\n",
+                "| Script | Repository | Commit | Folder |",
+                "|---|---|---|---|"]
+          for rel, repo, commit, folder in rows:
+              md.append(f"| {rel} | {repo} | `{commit}` | `{folder}` |")
+          (out_root / "SOURCES.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+          print(f"Collected {len(rows)} library source trees.", flush=True)
+          PY
+
+          btbn_short="${BTBN_COMMIT:0:12}"
+          tar --owner=0 --group=0 --numeric-owner -cJf "work/out/metatana-ffmpeg-slim-library-sources-btbn-${btbn_short}.tar.xz" -C work/libsrc .
+          cp work/libsrc/SOURCES.md work/out/slim-library-sources-btbn.md
+          ls -lh work/out/
+
+      - name: Upload corresponding library sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-sources-btbn
+          path: work/out/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish metatana-3.0.0 Release
-    needs: [build-btbn, build-macos]
+    needs: [build-btbn, build-macos, collect-btbn-sources]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -452,11 +577,11 @@ jobs:
 
           Slim static builds of FFmpeg `n8.1.2-34-g9b6c8969e0` (commit `9b6c8969e05b4f0b29f0f85cd501be6b3e582e6b`, GPLv3) without DVD libraries (`--disable-libdvdread --disable-libdvdnav --disable-liboapv`) for `win64`, `winarm64`, `linux64`, `linuxarm64`, and `macosarm64`.
 
-          These builds use the exact same FFmpeg source revision and exact same pinned BtbN dependency images / Martin Riedl build script as [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0), linking a strict subset of those libraries (keeping all built-in decoders, demuxers, muxers, and filters plus `libx264`, `libdav1d`, `libbluray`, `libass`/fonts, `libopus`, `libvorbis`, `libmp3lame`, `libwebp`, `libsoxr`, `libzimg`, `libxml2`, `zlib`, `lzma`, `iconv`, TLS, and hardware acceleration headers, while omitting unused heavy encoders and shader compilers).
+          These builds use the exact same FFmpeg source revision (and Martin Riedl macOS build script) as [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0) and pinned BtbN dependency images from `BtbN/FFmpeg-Builds` commit `ffcad35d070bd4931eca7d11357d5bf17a106f5a`, linking a strict subset of those libraries (keeping all built-in decoders, demuxers, muxers, and filters plus `libx264`, `libdav1d`, `libbluray`, `libass`/fonts, `libopus`, `libvorbis`, `libmp3lame`, `libwebp`, `libsoxr`, `libzimg`, `libxml2`, `zlib`, `lzma`, `iconv`, TLS, and hardware acceleration headers, while omitting unused heavy encoders and shader compilers).
 
           ## Corresponding Source (GPLv3)
           - FFmpeg source (`ffmpeg-n8.1.2-34-g9b6c8969e0-source.tar.gz`) is attached to this release.
-          - The complete corresponding source archives for every static library in the pinned BtbN images (`metatana-ffmpeg-nodvd-windows-library-sources-btbn-9acad4a9ef15.tar.xz`, `metatana-ffmpeg-nodvd-linux-library-sources-btbn-63ac3265b078.tar.xz`, and the Martin Riedl macOS build script + patch) remain hosted on [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0).
+          - The complete corresponding source archive for every statically linked library in the pinned BtbN images (`metatana-ffmpeg-slim-library-sources-btbn-ffcad35d070b.tar.xz` and `FFmpeg-Builds-ffcad35d070bd4931eca7d11357d5bf17a106f5a.tar.gz`) is attached to this release. Martin Riedl's pinned macOS build script + patch remain mirrored on [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0).
           - Build script, per-platform `configure-line-*.txt`, and DVD-free verification logs (`proof-*.txt`) are attached to this release.
           EOF
           sed -i 's/^          //' release-notes.md
