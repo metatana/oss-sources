@@ -1,0 +1,471 @@
+name: Build Slim FFmpeg (metatana-3.0.0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create or update GitHub release metatana-3.0.0"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: metatana-3.0.0
+  SOURCE_RELEASE_TAG: metatana-2.0.0
+  FFMPEG_VERSION: n8.1.2-34-g9b6c8969e0
+  FFMPEG_COMMIT: 9b6c8969e05b4f0b29f0f85cd501be6b3e582e6b
+  FFMPEG_TARBALL: ffmpeg-n8.1.2-34-g9b6c8969e0-source.tar.gz
+  FFMPEG_TARBALL_SHA256: 7e779215eae16ad7e93ddad59bd82822bd3d34e4dc61f9996f9481b2c0605bc3
+  GPLV3_LICENSE_SHA256: 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
+
+jobs:
+  build-btbn:
+    name: Build Slim FFmpeg (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win64
+            ext: zip
+            exe_ext: ".exe"
+            extra_version: "20261017"
+            image: "ghcr.io/btbn/ffmpeg-builds/win64-gpl-8.1@sha256:79ffe8aa0a517bb5a4fbeb718c798b88033b1d853e82b0e936ee4edd95a0f2be"
+          - target: winarm64
+            ext: zip
+            exe_ext: ".exe"
+            extra_version: "20261017"
+            image: "ghcr.io/btbn/ffmpeg-builds/winarm64-gpl-8.1@sha256:d971707f2d695ab57314bd5107da8eeb4206ffdbc51a6a82a8fa55751ff1ed8d"
+          - target: linux64
+            ext: tar.xz
+            exe_ext: ""
+            extra_version: "20261018"
+            image: "ghcr.io/btbn/ffmpeg-builds/linux64-gpl-8.1@sha256:1a82e5045a79cd997d54f6753c432068fec38f10255e7c4a6e938f268b4ae722"
+          - target: linuxarm64
+            ext: tar.xz
+            exe_ext: ""
+            extra_version: "20261018"
+            image: "ghcr.io/btbn/ffmpeg-builds/linuxarm64-gpl-8.1@sha256:44154241edbd83dba37e6f152de72277d34382bfe0b76863c0801a6ed9a38771"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download and verify pinned FFmpeg source tarball
+        run: |
+          set -euo pipefail
+          mkdir -p work/source work/ffbuild work/out
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/${FFMPEG_TARBALL}" \
+            -o work/source/ffmpeg-source.tar.gz
+          echo "${FFMPEG_TARBALL_SHA256}  work/source/ffmpeg-source.tar.gz" | sha256sum -c -
+
+      - name: Pull pinned BtbN dependency image and build slim FFmpeg
+        run: |
+          set -euo pipefail
+          chmod +x metatana-3.0.0/build-slim-btbn.sh
+          docker pull "${{ matrix.image }}"
+          docker image inspect "${{ matrix.image }}" --format '{{index .RepoDigests 0}}' > work/image.digest
+          docker image inspect "${{ matrix.image }}" --format '{{.Created}}' > work/image.created
+          docker run --rm \
+            -v "${PWD}/work/source:/source:ro" \
+            -v "${PWD}/work/ffbuild:/ffbuild" \
+            -v "${PWD}/metatana-3.0.0/build-slim-btbn.sh:/build.sh:ro" \
+            -e TARGET="${{ matrix.target }}" \
+            -e FFMPEG_VERSION="${FFMPEG_VERSION}" \
+            -e FFMPEG_COMMIT="${FFMPEG_COMMIT}" \
+            -e EXTRA_VERSION="${{ matrix.extra_version }}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "${{ matrix.image }}" \
+            bash /build.sh
+
+      - name: Verify binaries, write proof, and package archive
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          ext="${{ matrix.ext }}"
+          exe_ext="${{ matrix.exe_ext }}"
+          root_name="metatana-ffmpeg-${FFMPEG_VERSION}-${target}-gpl-nodvd"
+          archive="${root_name}.${ext}"
+
+          ffbin="work/ffbuild/prefix/bin/ffmpeg${exe_ext}"
+          fpbin="work/ffbuild/prefix/bin/ffprobe${exe_ext}"
+          test -f "$ffbin"
+          test -f "$fpbin"
+          echo "${GPLV3_LICENSE_SHA256}  work/ffbuild/LICENSE.txt" | sha256sum -c -
+
+          # Verify zero DVD/decryption library strings outside the configure line.
+          for bin in "$ffbin" "$fpbin"; do
+            dvdcss_count="$(strings "$bin" | grep -ic 'dvdcss' || true)"
+            if [[ "$dvdcss_count" != "0" ]]; then
+              echo "ERROR: found dvdcss in $bin" >&2
+              exit 1
+            fi
+            non_cfg_dvd="$(strings "$bin" | grep -E 'dvdread|dvdnav' | grep -v -- '--disable-libdvd' || true)"
+            if [[ -n "$non_cfg_dvd" ]]; then
+              echo "ERROR: found dvdread/dvdnav outside configure line in $bin: $non_cfg_dvd" >&2
+              exit 1
+            fi
+          done
+
+          # Functional & ABI verification for Linux binaries
+          if [[ "$target" == "linux64" ]]; then
+            "$ffbin" -version
+            "$fpbin" -version
+            "$ffbin" -version | head -n 1 | grep -qx "ffmpeg version ${FFMPEG_VERSION}-${{ matrix.extra_version }} Copyright (c) 2000-2026 the FFmpeg developers"
+            "$fpbin" -version | head -n 1 | grep -qx "ffprobe version ${FFMPEG_VERSION}-${{ matrix.extra_version }} Copyright (c) 2007-2026 the FFmpeg developers"
+            if "$ffbin" -hide_banner -demuxers | grep -q '\bdvdvideo\b'; then
+              echo "ERROR: dvdvideo demuxer present!" >&2
+              exit 1
+            fi
+            "$ffbin" -hide_banner -encoders | grep -q 'libx264'
+            "$ffbin" -hide_banner -decoders | grep -q 'libdav1d'
+            "$ffbin" -hide_banner -y -f lavfi -i testsrc=duration=1:size=320x240:rate=25 -f lavfi -i sine=frequency=1000:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest /tmp/smoke.mp4
+            "$fpbin" -v quiet -print_format json -show_format -show_streams /tmp/smoke.mp4 | grep -q '"codec_name": "h264"'
+            rm -f /tmp/smoke.mp4
+          fi
+
+          if [[ "$target" == linux* ]]; then
+            for bin in "$ffbin" "$fpbin"; do
+              max_glibc="$(readelf --version-info "$bin" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
+              echo "$(basename "$bin") highest GLIBC: ${max_glibc:-none}"
+              if [[ -n "$max_glibc" ]] && ! printf '%s\nGLIBC_2.28\n' "$max_glibc" | sort -VC; then
+                echo "ERROR: GLIBC version $max_glibc exceeds 2.28" >&2
+                exit 1
+              fi
+            done
+          fi
+
+          # Copy configure line and build proof
+          cp work/ffbuild/configure-line.txt "work/out/configure-line-${target}.txt"
+
+          ff_bytes="$(stat -c%s "$ffbin")"
+          ff_sha="$(sha256sum "$ffbin" | awk '{print $1}')"
+          fp_bytes="$(stat -c%s "$fpbin")"
+          fp_sha="$(sha256sum "$fpbin" | awk '{print $1}')"
+
+          # Assemble archive tree
+          mkdir -p "work/pkg/${root_name}/bin"
+          install -m 755 "$ffbin" "work/pkg/${root_name}/bin/ffmpeg${exe_ext}"
+          install -m 755 "$fpbin" "work/pkg/${root_name}/bin/ffprobe${exe_ext}"
+          install -m 644 work/ffbuild/LICENSE.txt "work/pkg/${root_name}/LICENSE.txt"
+
+          if [[ "$ext" == "tar.xz" ]]; then
+            cat > "work/pkg/${root_name}/SOURCE.txt" <<EOF
+          MetaTana Linux media tools (${target}, slim build)
+
+          bin/ffmpeg and bin/ffprobe are FFmpeg ${FFMPEG_VERSION}, built by MetaTana
+          without the DVD libraries and omitting unused heavy third-party encoders.
+          They contain no libdvdcss, libdvdread or libdvdnav code and no DVD-Video
+          reader (dvdvideo demuxer).
+
+          FFmpeg commit: ${FFMPEG_COMMIT} (branch release/8.1)
+          Built inside BtbN's pinned prebuilt dependency image:
+            ${{ matrix.image }}
+          Every linked library is a strict subset of that image's prebuilt static
+          libraries. Full configure line: configure-line-${target}.txt on the release
+          page below. Build script: build-slim-btbn.sh on the release page below.
+
+          These programs are licensed under the GNU General Public License version 3
+          (built with --enable-gpl --enable-version3). See LICENSE.txt.
+
+          Corresponding source (FFmpeg, every library, build scripts) and written offer:
+          https://github.com/metatana/oss-sources/releases/tag/${RELEASE_TAG}
+          (BtbN dependency library source archives: https://github.com/metatana/oss-sources/releases/tag/${SOURCE_RELEASE_TAG})
+          EOF
+            sed -i 's/^          //' "work/pkg/${root_name}/SOURCE.txt"
+            tar --owner=0 --group=0 --numeric-owner -cJf "work/out/${archive}" -C work/pkg "${root_name}"
+          else
+            (cd work/pkg && zip -q -9 -r "${PWD}/../out/${archive}" "${root_name}")
+          fi
+
+          arch_bytes="$(stat -c%s "work/out/${archive}")"
+          arch_sha="$(sha256sum "work/out/${archive}" | awk '{print $1}')"
+          printf '%s  %s\n' "$arch_sha" "$archive" > "work/out/${archive}.sha256"
+
+          {
+            echo "target: ${target}"
+            echo "image: $(cat work/image.digest)"
+            echo "image created: $(cat work/image.created)"
+            echo "FFmpeg commit: ${FFMPEG_COMMIT}  version: ${FFMPEG_VERSION}  extra-version: ${{ matrix.extra_version }}"
+            echo "archive: ${archive} sha256=${arch_sha} bytes=${arch_bytes}"
+            echo "LICENSE.txt sha256: ${GPLV3_LICENSE_SHA256}"
+            echo "ffmpeg${exe_ext}: bytes=${ff_bytes} sha256=${ff_sha}"
+            echo "ffprobe${exe_ext}: bytes=${fp_bytes} sha256=${fp_sha}"
+            echo "file ffmpeg: $(file "$ffbin")"
+            echo "file ffprobe: $(file "$fpbin")"
+            echo "dvd-config:"
+            cat work/ffbuild/dvd-config.txt
+            echo "configure-line:"
+            cat work/ffbuild/configure-line.txt
+          } > "work/out/proof-${target}.txt"
+
+          cat "work/out/proof-${target}.txt"
+
+      - name: Upload built target artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: work/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build Slim FFmpeg (macosarm64)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install GNU autotools (build-time only; never linked)
+        run: |
+          set -euo pipefail
+          brew install autoconf automake libtool
+
+      - name: Download and verify pinned FFmpeg source, build script, and patch
+        run: |
+          set -euo pipefail
+          mkdir -p work/src work/out
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/${FFMPEG_TARBALL}" \
+            -o work/src/ffmpeg-source.tar.gz
+          echo "${FFMPEG_TARBALL_SHA256}  work/src/ffmpeg-source.tar.gz" | shasum -a 256 -c -
+
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/martinr92-ffmpeg-build-script-8ba9125bd30d13e3b01103e2145abd0e74250032.tar.gz" \
+            -o work/src/martinr92.tar.gz
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/martinr92-ffmpeg-build-script-8ba9125bd30d13e3b01103e2145abd0e74250032.tar.gz.sha256" \
+            -o work/src/martinr92.tar.gz.sha256
+          expected_mr="$(awk '{print $1}' work/src/martinr92.tar.gz.sha256)"
+          echo "${expected_mr}  work/src/martinr92.tar.gz" | shasum -a 256 -c -
+
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/metatana-riedl-build-script-macos.patch" \
+            -o work/src/macos.patch
+          echo "1aab1300187ad014a7f754cf620f0612ff4913b11b8fe3cec0ec371a4408a9c6  work/src/macos.patch" | shasum -a 256 -c -
+
+      - name: Build slim static FFmpeg and FFprobe for macOS arm64
+        run: |
+          set -euo pipefail
+          WORK="/private/tmp/metatana-ffmpeg-macos-slim"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/build-script" "$WORK/shim" "$WORK/build"
+
+          BREW_PREFIX="$(brew --prefix)"
+          for t in autoconf autoheader autom4te autoreconf autoscan autoupdate ifnames aclocal automake; do
+            ln -s "$BREW_PREFIX/bin/$t" "$WORK/shim/$t"
+          done
+          ln -s "$BREW_PREFIX/bin/glibtoolize" "$WORK/shim/glibtoolize"
+          ln -s "$BREW_PREFIX/bin/glibtoolize" "$WORK/shim/libtoolize"
+
+          cat > "$WORK/ignore-homebrew.cmake" <<'EOF'
+          set(CMAKE_SYSTEM_IGNORE_PREFIX_PATH /opt/homebrew /usr/local)
+          set(CMAKE_IGNORE_PREFIX_PATH /opt/homebrew /usr/local)
+          EOF
+          sed -i '' 's/^          //' "$WORK/ignore-homebrew.cmake"
+
+          printf 'virtualenv==21.14.11\nmeson==1.11.2\n' > "$WORK/constraints.txt"
+          /usr/bin/python3 -m venv "$WORK/py"
+          PIP_CONSTRAINT="$WORK/constraints.txt" "$WORK/py/bin/pip" install --disable-pip-version-check -q "virtualenv==21.14.11"
+
+          tar -xzf work/src/martinr92.tar.gz -C "$WORK/build-script" --strip-components=1
+          patch -d "$WORK/build-script" -p1 < work/src/macos.patch
+
+          FFMPEG_ABS="${PWD}/work/src/ffmpeg-source.tar.gz"
+          CPUS="$(sysctl -n hw.ncpu)"
+
+          cd "$WORK/build"
+          env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
+            PATH="$WORK/py/bin:$WORK/shim:/usr/bin:/bin:/usr/sbin:/sbin" \
+            MACOSX_DEPLOYMENT_TARGET="12.0" \
+            PIP_CONSTRAINT="$WORK/constraints.txt" \
+            CMAKE_TOOLCHAIN_FILE="$WORK/ignore-homebrew.cmake" \
+            METATANA_FFMPEG_TARBALL="$FFMPEG_ABS" \
+            METATANA_FFMPEG_VERSION="${FFMPEG_VERSION}" \
+            METATANA_FFMPEG_EXTRA_VERSION="20261018" \
+            sh "$WORK/build-script/build.sh" \
+              -SKIP_TEST=YES -SKIP_BUNDLE=YES -SKIP_RAV1E=YES \
+              -SKIP_SNAPPY=YES -SKIP_SRT=YES -SKIP_LIBVMAF=YES -SKIP_ZVBI=YES \
+              -SKIP_AOM=YES -SKIP_OPEN_H264=YES -SKIP_OPEN_JPEG=YES -SKIP_SVT_AV1=YES \
+              -SKIP_LIBTHEORA=YES -SKIP_VPX=YES -SKIP_VVENC=YES -SKIP_X265=YES -SKIP_LIBKLVANC=YES \
+              -CPU_LIMIT="$CPUS" || {
+                echo "=== FAILED LOGS ==="
+                for lf in "$WORK"/build/log/*.log; do
+                  echo "--- $lf ---"
+                  tail -n 40 "$lf" || true
+                done
+                exit 1
+              }
+
+          # Verify zero Homebrew or /usr/local libraries were linked
+          if grep -h -E '/opt/homebrew/(lib|opt|include|Cellar/[^/]+/[^/]+/lib)|/usr/local/(lib|include)' "$WORK"/build/log/*.log \
+              | grep -v -E '(Cellar|opt)/(autoconf|automake|libtool|m4)/|share/aclocal'; then
+            echo "ERROR: build step used a library from /opt/homebrew or /usr/local" >&2
+            exit 1
+          fi
+
+      - name: Verify macOS binaries, write proof, and package archive
+        run: |
+          set -euo pipefail
+          WORK="/private/tmp/metatana-ffmpeg-macos-slim"
+          SRC="$WORK/build/source/ffmpeg/ffmpeg"
+          ffbin="$WORK/build/out/bin/ffmpeg"
+          fpbin="$WORK/build/out/bin/ffprobe"
+          root_name="metatana-ffmpeg-${FFMPEG_VERSION}-macosarm64-gpl-nodvd"
+          archive="${root_name}.tar.xz"
+
+          grep -q '^!CONFIG_LIBDVDREAD=yes$' "$SRC/ffbuild/config.mak"
+          grep -q '^!CONFIG_LIBDVDNAV=yes$' "$SRC/ffbuild/config.mak"
+          grep -q '^!CONFIG_DVDVIDEO_DEMUXER=yes$' "$SRC/ffbuild/config.mak"
+          grep -q '^#define CONFIG_DVDVIDEO_DEMUXER 0$' "$SRC/config_components.h"
+
+          echo "${GPLV3_LICENSE_SHA256}  ${SRC}/COPYING.GPLv3" | shasum -a 256 -c -
+
+          for bin in "$ffbin" "$fpbin"; do
+            if strings "$bin" | grep -iq 'dvdcss'; then
+              echo "ERROR: dvdcss found in $bin" >&2
+              exit 1
+            fi
+            non_cfg="$(strings "$bin" | grep -E 'dvdread|dvdnav' | grep -v -- '--disable-libdvd' || true)"
+            if [[ -n "$non_cfg" ]]; then
+              echo "ERROR: dvdread/dvdnav outside configure line in $bin" >&2
+              exit 1
+            fi
+            bad_libs="$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/Frameworks/|/usr/lib/)' || true)"
+            if [[ -n "$bad_libs" ]]; then
+              echo "ERROR: non-system dylib dependency in $bin: $bad_libs" >&2
+              exit 1
+            fi
+          done
+
+          "$ffbin" -version | head -n 1 | grep -qx "ffmpeg version ${FFMPEG_VERSION}-20261018 Copyright (c) 2000-2026 the FFmpeg developers"
+          "$fpbin" -version | head -n 1 | grep -qx "ffprobe version ${FFMPEG_VERSION}-20261018 Copyright (c) 2007-2026 the FFmpeg developers"
+          if "$ffbin" -hide_banner -demuxers | grep -q '\bdvdvideo\b'; then
+            echo "ERROR: dvdvideo demuxer present!" >&2
+            exit 1
+          fi
+          "$ffbin" -hide_banner -encoders | grep -q 'libx264'
+          "$ffbin" -hide_banner -decoders | grep -q 'libdav1d'
+          "$ffbin" -hide_banner -y -f lavfi -i testsrc=duration=1:size=320x240:rate=25 -f lavfi -i sine=frequency=1000:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest /tmp/smoke-mac.mp4
+          "$fpbin" -v quiet -print_format json -show_format -show_streams /tmp/smoke-mac.mp4 | grep -q '"codec_name": "h264"'
+          rm -f /tmp/smoke-mac.mp4
+
+          sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' "$SRC/config.h" > work/out/configure-line-macosarm64.txt
+
+          mkdir -p "$WORK/pkg/${root_name}/bin"
+          install -m 755 "$ffbin" "$WORK/pkg/${root_name}/bin/ffmpeg"
+          install -m 755 "$fpbin" "$WORK/pkg/${root_name}/bin/ffprobe"
+          install -m 644 "$SRC/COPYING.GPLv3" "$WORK/pkg/${root_name}/LICENSE.txt"
+          cat > "$WORK/pkg/${root_name}/SOURCE.txt" <<EOF
+          MetaTana macOS media tools (macosarm64, slim build)
+
+          bin/ffmpeg and bin/ffprobe are FFmpeg ${FFMPEG_VERSION}, built by MetaTana
+          without the DVD libraries and omitting unused heavy third-party encoders.
+          They contain no libdvdcss, libdvdread or libdvdnav code and no DVD-Video
+          reader (dvdvideo demuxer).
+
+          FFmpeg commit: ${FFMPEG_COMMIT} (branch release/8.1)
+          Built on macOS for Apple silicon (arm64), minimum macOS 12.0, with Martin Riedl's
+          FFmpeg build script (commit 8ba9125bd30d13e3b01103e2145abd0e74250032) and
+          metatana-riedl-build-script-macos.patch, skipping unused software encoders.
+          Every library is built from source and linked statically. The programs load only
+          macOS system libraries and frameworks.
+
+          These programs are licensed under the GNU General Public License version 3
+          (built with --enable-gpl --enable-version3). See LICENSE.txt.
+
+          Corresponding source (FFmpeg, every library, build scripts) and written offer:
+          https://github.com/metatana/oss-sources/releases/tag/${RELEASE_TAG}
+          (Pinned source tarballs also mirrored at https://github.com/metatana/oss-sources/releases/tag/${SOURCE_RELEASE_TAG})
+          EOF
+          sed -i '' 's/^          //' "$WORK/pkg/${root_name}/SOURCE.txt"
+
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -cJf "work/out/${archive}" -C "$WORK/pkg" "${root_name}"
+          arch_sha="$(shasum -a 256 "work/out/${archive}" | awk '{print $1}')"
+          arch_bytes="$(stat -f%z "work/out/${archive}")"
+          ff_bytes="$(stat -f%z "$ffbin")"
+          ff_sha="$(shasum -a 256 "$ffbin" | awk '{print $1}')"
+          fp_bytes="$(stat -f%z "$fpbin")"
+          fp_sha="$(shasum -a 256 "$fpbin" | awk '{print $1}')"
+          printf '%s  %s\n' "$arch_sha" "$archive" > "work/out/${archive}.sha256"
+
+          {
+            echo "target: macosarm64"
+            echo "FFmpeg commit: ${FFMPEG_COMMIT}  version: ${FFMPEG_VERSION}  extra-version: 20261018"
+            echo "archive: ${archive} sha256=${arch_sha} bytes=${arch_bytes}"
+            echo "LICENSE.txt sha256: ${GPLV3_LICENSE_SHA256}"
+            echo "ffmpeg: bytes=${ff_bytes} sha256=${ff_sha}"
+            echo "ffprobe: bytes=${fp_bytes} sha256=${fp_sha}"
+            echo "file ffmpeg: $(file "$ffbin")"
+            echo "file ffprobe: $(file "$fpbin")"
+            echo "otool -L ffmpeg:"
+            otool -L "$ffbin"
+            echo "configure-line:"
+            cat work/out/configure-line-macosarm64.txt
+          } > work/out/proof-macosarm64.txt
+
+          cat work/out/proof-macosarm64.txt
+
+      - name: Upload built macosarm64 artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-macosarm64
+          path: work/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish metatana-3.0.0 Release
+    needs: [build-btbn, build-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download all built platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ffmpeg-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Fetch pinned FFmpeg source tarball and scripts
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/metatana/oss-sources/releases/download/${SOURCE_RELEASE_TAG}/${FFMPEG_TARBALL}" \
+            -o "release-assets/${FFMPEG_TARBALL}"
+          echo "${FFMPEG_TARBALL_SHA256}  release-assets/${FFMPEG_TARBALL}" | sha256sum -c -
+          printf '%s  %s\n' "${FFMPEG_TARBALL_SHA256}" "${FFMPEG_TARBALL}" > "release-assets/${FFMPEG_TARBALL}.sha256"
+          cp metatana-3.0.0/build-slim-btbn.sh release-assets/build-slim-btbn.sh
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          echo "=== SUMMARY ==="
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update metatana-3.0.0 release
+        if: ${{ inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          # Sources and Slim Media Tools for MetaTana 3.0.0
+
+          Slim static builds of FFmpeg `n8.1.2-34-g9b6c8969e0` (commit `9b6c8969e05b4f0b29f0f85cd501be6b3e582e6b`, GPLv3) without DVD libraries (`--disable-libdvdread --disable-libdvdnav --disable-liboapv`) for `win64`, `winarm64`, `linux64`, `linuxarm64`, and `macosarm64`.
+
+          These builds use the exact same FFmpeg source revision and exact same pinned BtbN dependency images / Martin Riedl build script as [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0), linking a strict subset of those libraries (keeping all built-in decoders, demuxers, muxers, and filters plus `libx264`, `libdav1d`, `libbluray`, `libass`/fonts, `libopus`, `libvorbis`, `libmp3lame`, `libwebp`, `libsoxr`, `libzimg`, `libxml2`, `zlib`, `lzma`, `iconv`, TLS, and hardware acceleration headers, while omitting unused heavy encoders and shader compilers).
+
+          ## Corresponding Source (GPLv3)
+          - FFmpeg source (`ffmpeg-n8.1.2-34-g9b6c8969e0-source.tar.gz`) is attached to this release.
+          - The complete corresponding source archives for every static library in the pinned BtbN images (`metatana-ffmpeg-nodvd-windows-library-sources-btbn-9acad4a9ef15.tar.xz`, `metatana-ffmpeg-nodvd-linux-library-sources-btbn-63ac3265b078.tar.xz`, and the Martin Riedl macOS build script + patch) remain hosted on [`metatana-2.0.0`](https://github.com/metatana/oss-sources/releases/tag/metatana-2.0.0).
+          - Build script, per-platform `configure-line-*.txt`, and DVD-free verification logs (`proof-*.txt`) are attached to this release.
+          EOF
+          sed -i 's/^          //' release-notes.md
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+            gh release edit "${RELEASE_TAG}" --title "Sources for MetaTana 3.0.0" --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --title "Sources for MetaTana 3.0.0" \
+              --notes-file release-notes.md
+          fi
